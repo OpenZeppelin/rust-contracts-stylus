@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added back associated error type to `IOwnable` trait.
 - `IUpgradeableBeacon` now expects `IOwnable<Error = Vec<u8>>` instead of `IOwnable`.
 
+### Fixed
+
+- **Erc1155Supply**: A batch mint whose values sum past `U256::MAX` now panics instead of wrapping `total_supply_all`. #891
+
 ## [v0.3.0] - 2025-09-10
 
 > **Heads-up:** this is the production release after one alpha and one release candidate
