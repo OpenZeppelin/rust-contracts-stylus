@@ -255,7 +255,11 @@ impl Erc1155Supply {
                 );
             }
 
-            let total_mint_value = values.iter().sum();
+            // `U256`'s `Sum` wraps on overflow, so add with `checked_add`.
+            let total_mint_value = values
+                .iter()
+                .try_fold(U256::ZERO, |sum, &value| sum.checked_add(value))
+                .expect("should not exceed `U256::MAX` for `total_supply_all`");
             self.total_supply_all.add_assign_checked(
                 total_mint_value,
                 "should not exceed `U256::MAX` for `total_supply_all`",
@@ -520,6 +524,24 @@ mod tests {
             bob,
             token_ids[1],
             U256::ONE,
+            &vec![].into(),
+        );
+    }
+
+    #[motsu::test]
+    #[should_panic = "should not exceed `U256::MAX` for `total_supply_all`"]
+    fn mint_batch_panics_on_total_supply_all_overflow(
+        contract: Contract<Erc1155Supply>,
+        alice: Address,
+        bob: Address,
+    ) {
+        let token_ids = random_token_ids(2);
+        let values = vec![U256::MAX, U256::ONE];
+        // This should panic.
+        _ = contract.sender(alice)._mint_batch(
+            bob,
+            token_ids,
+            values,
             &vec![].into(),
         );
     }
