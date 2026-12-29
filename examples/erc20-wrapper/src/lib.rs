@@ -20,7 +20,7 @@ struct Erc20WrapperExample {
 }
 
 #[public]
-#[implements(IErc20<Error = wrapper::Error>, IErc20Wrapper<Error = wrapper::Error>)]
+#[implements(IErc20<Error = wrapper::Error>, IErc20Wrapper)]
 impl Erc20WrapperExample {
     #[constructor]
     fn constructor(
@@ -76,8 +76,6 @@ impl IErc20 for Erc20WrapperExample {
 
 #[public]
 impl IErc20Wrapper for Erc20WrapperExample {
-    type Error = wrapper::Error;
-
     fn underlying(&self) -> Address {
         self.erc20_wrapper.underlying()
     }
@@ -90,7 +88,7 @@ impl IErc20Wrapper for Erc20WrapperExample {
         &mut self,
         account: Address,
         value: U256,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<bool, Vec<u8>> {
         self.erc20_wrapper.deposit_for(account, value, &mut self.erc20)
     }
 
@@ -98,7 +96,7 @@ impl IErc20Wrapper for Erc20WrapperExample {
         &mut self,
         account: Address,
         value: U256,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<bool, Vec<u8>> {
         self.erc20_wrapper.withdraw_to(account, value, &mut self.erc20)
     }
 }
