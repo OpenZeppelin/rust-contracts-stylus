@@ -14,10 +14,11 @@
 use alloc::{vec, vec::Vec};
 
 use alloy_primitives::{Address, U256, U8};
+use alloy_sol_types::SolError;
 use openzeppelin_stylus_proc::interface_id;
 pub use sol::*;
 use stylus_sdk::{
-    call::{Call, MethodError},
+    call::{self, Call, MethodError},
     contract, msg,
     prelude::*,
     storage::StorageAddress,
@@ -129,9 +130,6 @@ pub struct Erc20Wrapper {
 /// ERC-20 Wrapper Standard Interface
 #[interface_id]
 pub trait IErc20Wrapper {
-    /// The error type associated to the trait implementation.
-    type Error: Into<alloc::vec::Vec<u8>>;
-
     /// Returns the number of decimals used to get its user representation.
     ///
     /// # Arguments
@@ -176,6 +174,9 @@ pub trait IErc20Wrapper {
     ///
     /// # Errors
     ///
+    /// Returns the ABI-encoded revert data as `Vec<u8>`, to align with
+    /// Solidity behavior:
+    ///
     /// * [`Error::InvalidSender`] - If the `msg::sender()`'s address is the
     ///   `contract:address()`.
     /// * [`Error::InvalidReceiver`] - If the `account` address is a
@@ -193,7 +194,7 @@ pub trait IErc20Wrapper {
         &mut self,
         account: Address,
         value: U256,
-    ) -> Result<bool, Self::Error>;
+    ) -> Result<bool, Vec<u8>>;
 
     /// Allow a user to burn a number of wrapped tokens and withdraw the
     /// corresponding number of underlying tokens.
@@ -206,6 +207,9 @@ pub trait IErc20Wrapper {
     ///
     /// # Errors
     ///
+    /// Returns the ABI-encoded revert data as `Vec<u8>`, to align with
+    /// Solidity behavior:
+    ///
     /// * [`Error::InvalidReceiver`] - If the `account`'s address is a
     ///   `contract:address()`.
     /// * [`Error::InvalidSender`] - If the `from` address is [`Address::ZERO`].
@@ -217,7 +221,7 @@ pub trait IErc20Wrapper {
         &mut self,
         account: Address,
         value: U256,
-    ) -> Result<bool, Self::Error>;
+    ) -> Result<bool, Vec<u8>>;
 }
 
 /// NOTE: Implementation of [`TopLevelStorage`] to be able use `&mut self` when
@@ -249,17 +253,17 @@ impl Erc20Wrapper {
         account: Address,
         value: U256,
         erc20: &mut Erc20,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, Vec<u8>> {
         let contract_address = contract::address();
         let sender = msg::sender();
 
         if sender == contract_address {
-            return Err(erc20::ERC20InvalidSender { sender }.into());
+            return Err(erc20::ERC20InvalidSender { sender }.abi_encode());
         }
 
         if account == contract_address {
             return Err(
-                erc20::ERC20InvalidReceiver { receiver: account }.into()
+                erc20::ERC20InvalidReceiver { receiver: account }.abi_encode()
             );
         }
 
@@ -282,10 +286,10 @@ impl Erc20Wrapper {
         account: Address,
         value: U256,
         erc20: &mut Erc20,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, Vec<u8>> {
         if account == contract::address() {
             return Err(
-                erc20::ERC20InvalidReceiver { receiver: account }.into()
+                erc20::ERC20InvalidReceiver { receiver: account }.abi_encode()
             );
         }
 
@@ -338,8 +342,12 @@ impl Erc20Wrapper {
     ///
     /// # Errors
     ///
-    /// * [`Error::InvalidUnderlying`]  - If the external call for
-    ///   [`IErc20::balance_of`] fails.
+    /// Returns the ABI-encoded revert data as `Vec<u8>`, to align with
+    /// Solidity behavior:
+    ///
+    /// * If the external call for [`IErc20::balance_of`] on the underlying
+    ///   token reverts, its revert data is propagated as is. If the call result
+    ///   cannot be decoded, empty revert data is returned.
     /// * [`Error::InvalidReceiver`] - If the `account` address is
     ///   [`Address::ZERO`].
     ///
@@ -350,14 +358,20 @@ impl Erc20Wrapper {
         &mut self,
         account: Address,
         erc20: &mut Erc20,
-    ) -> Result<U256, Error> {
+    ) -> Result<U256, Vec<u8>> {
         let contract_address = contract::address();
 
         let underlying_token = Erc20Interface::new(self.underlying());
 
         let underlying_balance = underlying_token
             .balance_of(Call::new_in(self), contract_address)
-            .map_err(|_| ERC20InvalidUnderlying { token: contract_address })?;
+            .map_err(|e| match e {
+                // Propagate underlying token errors directly.
+                call::Error::Revert(reason) => reason,
+                // The call succeeded, but its result could not be decoded,
+                // so there is no revert data to propagate.
+                call::Error::AbiDecodingFailed(_) => vec![],
+            })?;
 
         let value = underlying_balance
             .checked_sub(erc20.total_supply())
@@ -424,7 +438,7 @@ mod tests {
     }
 
     #[public]
-    #[implements(IErc20Wrapper<Error = Error>)]
+    #[implements(IErc20Wrapper)]
     impl Erc20WrapperTestExample {
         #[constructor]
         fn constructor(
@@ -434,15 +448,13 @@ mod tests {
             self.wrapper.constructor(underlying_token)
         }
 
-        fn recover(&mut self, account: Address) -> Result<U256, Error> {
+        fn recover(&mut self, account: Address) -> Result<U256, Vec<u8>> {
             self.wrapper._recover(account, &mut self.erc20)
         }
     }
 
     #[public]
     impl IErc20Wrapper for Erc20WrapperTestExample {
-        type Error = Error;
-
         fn decimals(&self) -> U8 {
             self.wrapper.decimals()
         }
@@ -455,7 +467,7 @@ mod tests {
             &mut self,
             account: Address,
             value: U256,
-        ) -> Result<bool, Error> {
+        ) -> Result<bool, Vec<u8>> {
             self.wrapper.deposit_for(account, value, &mut self.erc20)
         }
 
@@ -463,7 +475,7 @@ mod tests {
             &mut self,
             account: Address,
             value: U256,
-        ) -> Result<bool, Error> {
+        ) -> Result<bool, Vec<u8>> {
             self.wrapper.withdraw_to(account, value, &mut self.erc20)
         }
     }
@@ -537,12 +549,11 @@ mod tests {
             .deposit_for(alice, uint!(10_U256))
             .motsu_expect_err("should return Error::SafeErc20FailedOperation");
 
-        assert!(matches!(
-            err,
-            Error::SafeErc20FailedOperation(
-                safe_erc20::SafeErc20FailedOperation { token }
-            ) if token == invalid_asset
-        ));
+        let expected_error: Vec<u8> =
+            safe_erc20::SafeErc20FailedOperation { token: invalid_asset }
+                .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -563,10 +574,10 @@ mod tests {
             .deposit_for(alice, uint!(10_U256))
             .motsu_expect_err("should return Error::InvalidSender");
 
-        assert!(matches!(
-            err,
-            Error::InvalidSender(erc20::ERC20InvalidSender { sender }) if sender == invalid_sender
-        ));
+        let expected_error: Vec<u8> =
+            erc20::ERC20InvalidSender { sender: invalid_sender }.abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -587,10 +598,11 @@ mod tests {
             .deposit_for(invalid_receiver, uint!(10_U256))
             .motsu_expect_err("should return Error::InvalidReceiver");
 
-        assert!(matches!(
-            err,
-            Error::InvalidReceiver(erc20::ERC20InvalidReceiver { receiver }) if receiver == invalid_receiver
-        ));
+        let expected_error: Vec<u8> =
+            erc20::ERC20InvalidReceiver { receiver: invalid_receiver }
+                .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -616,12 +628,12 @@ mod tests {
             .deposit_for(alice, amount)
             .motsu_expect_err("should return Error::SafeErc20");
 
-        assert!(matches!(
-            err,
-            Error::SafeErc20FailedOperation(
-                safe_erc20::SafeErc20FailedOperation { token }
-            ) if token == erc20_contract.address()
-        ));
+        let expected_error: Vec<u8> = safe_erc20::SafeErc20FailedOperation {
+            token: erc20_contract.address(),
+        }
+        .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -654,12 +666,12 @@ mod tests {
             .deposit_for(alice, exceeding_value)
             .motsu_expect_err("should return Error::SafeErc20");
 
-        assert!(matches!(
-            err,
-            Error::SafeErc20FailedOperation(
-                safe_erc20::SafeErc20FailedOperation { token }
-            ) if token == erc20_contract.address()
-        ));
+        let expected_error: Vec<u8> = safe_erc20::SafeErc20FailedOperation {
+            token: erc20_contract.address(),
+        }
+        .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -752,10 +764,11 @@ mod tests {
             .withdraw_to(invalid_receiver, uint!(10_U256))
             .motsu_expect_err("should return Error::InvalidReceiver");
 
-        assert!(matches!(
-            err,
-            Error::InvalidReceiver(erc20::ERC20InvalidReceiver { receiver }) if receiver == invalid_receiver
-        ));
+        let expected_error: Vec<u8> =
+            erc20::ERC20InvalidReceiver { receiver: invalid_receiver }
+                .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -793,16 +806,14 @@ mod tests {
             .withdraw_to(alice, exceeding_value)
             .motsu_expect_err("should return Error::SafeErc20");
 
-        assert!(matches!(
-            err,
-            Error::InsufficientBalance(
-                erc20::ERC20InsufficientBalance {
-                    sender,
-                    balance,
-                    needed
-                }
-            ) if sender == alice && balance == amount && needed == exceeding_value
-        ));
+        let expected_error: Vec<u8> = erc20::ERC20InsufficientBalance {
+            sender: alice,
+            balance: amount,
+            needed: exceeding_value,
+        }
+        .abi_encode();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
@@ -896,9 +907,7 @@ mod tests {
         }
     }
 
-    // TODO: update when Erc20Wrapper returns Vec<u8> on all errors: https://github.com/OpenZeppelin/rust-contracts-stylus/issues/800
     #[motsu::test]
-    #[ignore = "TODO: un-ignore when motsu supports returning empty revert reasons, see: https://github.com/OpenZeppelin/stylus-test-helpers/issues/118"]
     fn recover_reverts_when_invalid_underlying(
         contract: Contract<Erc20WrapperTestExample>,
         invalid_underlying: Contract<InvalidUnderlyingToken>,
@@ -912,11 +921,11 @@ mod tests {
         let err = contract
             .sender(alice)
             .recover(alice)
-            .motsu_expect_err("should return Error::InvalidUnderlying");
+            .motsu_expect_err("should propagate the underlying token's error");
 
-        assert!(matches!(
-            err, Error::InvalidUnderlying(ERC20InvalidUnderlying { token }) if token == contract.address()
-        ));
+        let expected_error: Vec<u8> = "InvalidUnderlying".into();
+
+        assert_eq!(err, expected_error);
     }
 
     #[motsu::test]
